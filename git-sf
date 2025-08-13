@@ -1,0 +1,317 @@
+#!/bin/sh
+
+# This script adds selection tests to git submodule foreach command.
+
+# It's an helper for the git submodule foreach command :
+# https://git-scm.com/docs/git-submodule#Documentation/git-submodule.txt-foreach--recursiveltcommandgt
+
+# It helps building the variable $foreach_test which is used to select the specific submodules we want to work on.
+
+# It works exactly the same way as a standard git submodule foreach :
+#  - git submodule foreach pwd
+#  - select_submodules.sh <some options for selection> pwd
+
+### Usage
+usage() {
+  printf "\e[1mNAME\e[0m\n"
+  printf "\t%s - adds selection tests to \e[1mgit submodule foreach\e[0m\n\n" "$(basename "$0")"
+  printf "\e[1mDESCRIPTION\e[0m\n"
+  printf "\tgit submodule --quiet foreach \"\$recursive\" \"(\$foreach_test) || (\$foreach_command)\"\n\n"
+  printf "\tThis script will help you writting the \e[1m\$foreach_test\e[0m variable.\n"
+  printf "\tYou can combine any number of tests. The \e[1m\$foreach_test\e[0m variable will be properly completed.\n"
+  printf "\tThe default \e[1m\$foreach_command\e[0m is a basic \e[1mecho \$displaypath\e[0m : git submodule --quiet foreach '(false) || (echo \$displaypath)'.\n"
+  printf "\tThe option \e[1m--info\e[0m or \e[1m-i\e[0m will give a more interesting \e[1m\$foreach_command\e[0m.\n"
+  printf "\tTo only print the git command use the \e[1m--build_cmd_only\e[0m or \e[1m-b\e[0m option.\n\n"
+  printf "\e[1mSEE\e[0m\n"
+  printf "\thttps://git-scm.com/docs/git-submodule#Documentation/git-submodule.txt-foreach--recursiveltcommandgt\n\n"
+  printf "\e[1mEXAMPLES\e[0m\n"
+  printf "\tgit submodule foreach git checkout master\n"
+  printf "\t  => command which might fail\n"
+  printf "\t%s -l master git checkout master\n" "$(basename "$0")"
+  printf "\t    \e[1mOPTIONS FOR SELECTION :\e[0m -l master\n"
+  printf "\t    \e[1mCMD :\e[0m git checkout master\n"
+  printf "\t  => command which will always succeed\n\n"
+  printf "\e[1mSYNOPSIS\e[0m\n"
+  printf "\t\e[1m%s\e[0m <OPTIONS> <OPTIONS FOR SELECTION> [CMD]\n\n" "$(basename "$0")"
+  printf "\e[1mOPTIONS\e[0m\n"
+  printf "\t-h, --help\n"
+  printf "\t\tdisplay this help\n"
+  printf "\t-i, --info\n"
+  printf "\t\tdisplay the path, the remote and the remote parent of the selected submodules before running the provided foreach_command command\n"
+  printf "\t-v, --verbose\n"
+  printf "\t\tdisplay and run the git submodule foreach command built\n"
+  printf "\t-b, --build_cmd_only\n"
+  printf "\t\tonly display the git command without running it\n\n"
+  printf "\e[1mOPTIONS FOR SELECTION\e[0m\n"
+  printf "\t-a, --recursive\n"
+  printf "\t\tthe same option as the git submodule foreach \e[1m--recursive\e[0m option\n"
+  printf "\t-e, --email\n"
+  printf "\t\tselection based on last commiter email\n"
+  printf "\t-E, --no_email\n"
+  printf "\t\tthe opposite of -e\n"
+  printf "\t-n, --name\n"
+  printf "\t\tselection based on last commiter name\n"
+  printf "\t-N, --no_name\n"
+  printf "\t\tthe opposite of -n\n"
+  printf "\t-m, --message\n"
+  printf "\t\tselection based on last commit message\n"
+  printf "\t-M, --no_message\n"
+  printf "\t\tthe opposite of -m\n"
+  printf "\t-p, --path\n"
+  printf "\t\tselection based on repositories' name\n"
+  printf "\t-P, --no_path\n"
+  printf "\t\tthe opposite of -p\n"
+  printf "\t-f, --file\n"
+  printf "\t\tselection based on repositories containing a specific file\n"
+  printf "\t-F, --no_file\n"
+  printf "\t\tthe opposite of -f\n"
+  printf "\t-d, --dir\n"
+  printf "\t\tselection based on repositories containing a specific directory\n"
+  printf "\t-D, --no_dir\n"
+  printf "\t\tthe opposite of -d\n"
+  printf "\t-s, --staged\n"
+  printf "\t\tselection based on repositories containing staged files\n"
+  printf "\t-S, --no_staged\n"
+  printf "\t\tthe opposite of -s\n"
+  printf "\t-c, --current_branch\n"
+  printf "\t\tselection based on repositories beeing on a specific branch\n"
+  printf "\t-C, --no_current_branch\n"
+  printf "\t\tthe opposite of -c\n"
+  printf "\t-l, --local_branch\n"
+  printf "\t\tselection based on repositories containing a specific local branch (even if not beeing the current branch)\n"
+  printf "\t-L, --no_local_branch\n"
+  printf "\t\tthe opposite of -l\n"
+  printf "\t-r, --remote_branch\n"
+  printf "\t\tselection based on repositories with a specific remote branch\n"
+  printf "\t-R, --no_remote_branch\n"
+  printf "\t\tthe opposite of -r\n"
+}
+
+### Any functions that could be used for submodule selection
+last_author_email_test() {
+  printf "test \"\$(git log -1 --pretty=format:'%%ae')\" = '%s'" "$1"
+}
+
+last_author_name_test() {
+  printf "test \"\$(git log -1 --pretty=format:'%%an')\" = '%s'" "$1"
+}
+
+last_message_test() {
+  printf "git log -1 | grep -q '%s'" "$1"
+}
+
+remotepath_test() {
+  printf "echo \"\$remotepath\" | grep -q '%s'" "$1"
+}
+
+inode_test() {
+  printf "find . -type $2 -regex '%s' | grep -q ." "$1"
+}
+
+staged_test() {
+  printf "git diff --cached --quiet --exit-code"
+}
+
+current_branch_test() {
+  printf "test \"\$(git branch --show-current)\" = '%s'" "$1"
+}
+
+local_branch_test() {
+  printf "git show-ref --quiet refs/heads/%s" "$1"
+}
+
+remote_branch_test() {
+  printf "git ls-remote --exit-code --heads origin 'refs/heads/%s' > /dev/null 2>&1" "$1"
+}
+
+### Complete $name, $sm_path, $displaypath, $sha1 and $toplevel variables with $remotepath and $parent_remotepath
+get_remotepath() {
+  printf "git remote get-url origin"
+}
+get_parent_remotepath() {
+  printf "cd \$toplevel; %s; cd - > /dev/null" "$(get_remotepath)"
+}
+
+### Print command function
+print_cmd() {
+  tmp_file=$(mktemp)
+
+  if [ $recursive = true ]; then
+    printf "%s\n" "git submodule --quiet foreach --recursive \"$foreach_extra; ($foreach_test) || ($foreach_command)\"" >"$tmp_file"
+  else
+    printf "%s\n" "git submodule --quiet foreach \"$foreach_extra; ($foreach_test) || ($foreach_command)\"" >"$tmp_file"
+  fi
+
+  sed 's;\$;\\\$;g' "$tmp_file"
+  rm "$tmp_file"
+}
+
+### Initialize variables
+init_variables() {
+  recursive=false
+  info=false
+  verbose=false
+  build_cmd_only=false
+
+  foreach_extra="export remotepath=\$($(get_remotepath)); export parent_remotepath=\$($(get_parent_remotepath))"
+
+  foreach_test=false
+  # shellcheck disable=SC2016
+  foreach_command='echo $displaypath'
+}
+
+### Options management
+die() {
+  echo "$*" >&2
+  exit 2
+} # complain to STDERR and exit with error
+needs_arg() { if [ -z "$OPTARG" ]; then die "No arg for --$OPT option"; fi; }
+
+init_variables
+
+# Parsing options
+while getopts haivbe:E:n:N:m:M:p:P:f:F:d:D:sSc:C:l:L:r:R:-: OPT; do
+
+  # Support long options: https://stackoverflow.com/a/28466267/519360
+  if [ "$OPT" = "-" ]; then   # long option: reformulate OPT and OPTARG
+    OPT="${OPTARG%%=*}"       # extract long option name
+    OPTARG="${OPTARG#"$OPT"}" # extract long option argument (may be empty)
+    OPTARG="${OPTARG#=}"      # if long option argument, remove assigning `=`
+  fi
+
+  case "$OPT" in
+  h | help)
+    usage
+    exit 0
+    ;;
+  a | recursive) recursive=true ;;
+  i | info) info=true ;;
+  v | verbose) verbose=true ;;
+  b | build_cmd_only)
+    build_cmd_only=true
+    verbose=true
+    ;;
+  # Match with the last commit author email
+  e | email)
+    needs_arg
+    foreach_test="$foreach_test || ! $(last_author_email_test "$OPTARG")"
+    ;;
+  E | no_email)
+    needs_arg
+    foreach_test="$foreach_test ||   $(last_author_email_test "$OPTARG")"
+    ;;
+  # Match with the last commit author name
+  n | name)
+    needs_arg
+    foreach_test="$foreach_test || ! $(last_author_name_test "$OPTARG")"
+    ;;
+  N | no_name)
+    needs_arg
+    foreach_test="$foreach_test ||   $(last_author_name_test "$OPTARG")"
+    ;;
+  # Match with the last commit message
+  m | message)
+    needs_arg
+    foreach_test="$foreach_test || ! $(last_message_test "$OPTARG")"
+    ;;
+  M | no_message)
+    needs_arg
+    foreach_test="$foreach_test ||   $(last_message_test "$OPTARG")"
+    ;;
+  # Match with the repository displaypath
+  p | path)
+    needs_arg
+    foreach_test="$foreach_test || ! $(remotepath_test "$OPTARG")"
+    ;;
+  P | no_path)
+    needs_arg
+    foreach_test="$foreach_test ||   $(remotepath_test "$OPTARG")"
+    ;;
+  # Match with files inside a repository
+  f | file)
+    needs_arg
+    foreach_test="$foreach_test || ! $(inode_test "$OPTARG" 'f')"
+    ;;
+  F | no_file)
+    needs_arg
+    foreach_test="$foreach_test ||   $(inode_test "$OPTARG" 'f')"
+    ;;
+  # Match with directories inside a repository
+  d | dir)
+    needs_arg
+    foreach_test="$foreach_test || ! $(inode_test "$OPTARG" 'd')"
+    ;;
+  D | no_dir)
+    needs_arg
+    foreach_test="$foreach_test ||   $(inode_test "$OPTARG" 'd')"
+    ;;
+  # Match with staged files inside a repository
+  s | staged) foreach_test="$foreach_test ||   $(staged_test)" ;;
+  S | no_staged) foreach_test="$foreach_test || ! $(staged_test)" ;;
+  # Match exactly with current branch
+  c | current_branch)
+    needs_arg
+    foreach_test="$foreach_test || ! $(current_branch_test "$OPTARG")"
+    ;;
+  C | no_current_branch)
+    needs_arg
+    foreach_test="$foreach_test ||   $(current_branch_test "$OPTARG")"
+    ;;
+  # Match if local branch exists
+  l | local_branch)
+    needs_arg
+    foreach_test="$foreach_test || ! $(local_branch_test "$OPTARG")"
+    ;;
+  L | no_local_branch)
+    needs_arg
+    foreach_test="$foreach_test ||   $(local_branch_test "$OPTARG")"
+    ;;
+  # Match if remote branch exists
+  r | remote_branch)
+    needs_arg
+    foreach_test="$foreach_test || ! $(remote_branch_test "$OPTARG")"
+    ;;
+  R | no_remote_branch)
+    needs_arg
+    foreach_test="$foreach_test ||   $(remote_branch_test "$OPTARG")"
+    ;;
+  #
+  ??*) die "Illegal option --$OPT" ;; # bad long option
+  ?) exit 2 ;;                        # bad short option (error reported via getopts)
+  esac
+done
+
+shift $((OPTIND - 1)) # remove parsed options and args from $@ list
+
+### Main
+if [ $# -ne 0 ]; then
+  foreach_command="$*"
+fi
+
+if [ $info = true ]; then
+  if [ $# -eq 0 ]; then
+    foreach_command="true"
+  fi
+
+  # Default foreach_command with the -i | --info option
+  foreach_command="printf 'Path : \e[34m%s\e[0m\n' \$displaypath;
+                   printf 'Remote url : \e[32m%s\e[0m\n' \$remotepath;
+                   printf 'Parent remote url : \e[35m%s\e[0m\n' \$parent_remotepath;
+                   $foreach_command;"
+fi
+
+if [ $verbose = true ]; then
+  print_cmd
+
+  if [ $build_cmd_only = true ]; then
+    # The user just wants to get the command.
+    exit 0
+  fi
+fi
+
+# Running git foreach command
+if [ $recursive = true ]; then
+  git submodule --quiet foreach --recursive "$foreach_extra; ($foreach_test) || ($foreach_command)"
+else
+  git submodule --quiet foreach "$foreach_extra; ($foreach_test) || ($foreach_command)"
+fi
